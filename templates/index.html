@@ -175,7 +175,6 @@
       object-fit: cover;
       display: block;
     }
-    /* No-thumbnail icon */
     .card-thumb .no-thumb {
       width: 100%;
       height: 100%;
@@ -261,14 +260,45 @@
     .card-dl-btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .card-dl-btn.done { background: var(--success); color: #fff; }
     .card-dl-btn.error { background: var(--error); color: #fff; }
+    .card-dl-btn.ghost {
+      background: transparent;
+      color: var(--muted);
+      border: 1.5px solid var(--card-border);
+      padding: 5px 10px;
+    }
+    .card-dl-btn.ghost:hover {
+      border-color: var(--error);
+      color: var(--error);
+      background: transparent;
+    }
 
     .card-status {
       font-size: 0.68rem;
       color: var(--muted);
+      line-height: 1.4;
     }
     .card-status.downloading { color: var(--accent); }
     .card-status.done { color: var(--success); }
     .card-status.error { color: var(--error); }
+
+    /* Progress bar cho file nặng */
+    .progress-wrap {
+      width: 100%;
+      margin-top: 6px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 99px;
+      background: var(--card-border);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 99px;
+      transition: width 0.35s ease;
+    }
 
     .q-chip {
       padding: 4px 10px;
@@ -428,6 +458,18 @@
       return `${m}:${sec.toString().padStart(2, '0')}`;
     }
 
+    function fmtBytes(bytes) {
+      if (!bytes || bytes <= 0) return '';
+      const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+      let i = 0;
+      let val = bytes;
+      while (val >= 1024 && i < units.length - 1) {
+        val /= 1024;
+        i++;
+      }
+      return `${val.toFixed(i >= 2 ? 2 : 0)} ${units[i]}`;
+    }
+
     function esc(s) {
       const d = document.createElement('div');
       d.textContent = s;
@@ -444,7 +486,7 @@
       if (err.includes('geo')) return 'Video not available in your region';
       if (err.includes('timed out') || err.includes('Timed out')) return 'Request timed out — try again';
       if (err.includes('network') || err.includes('Network')) return 'Network error — check your connection';
-      return err.length > 80 ? err.slice(0, 80) + '...' : err;
+      return err.length > 100 ? err.slice(0, 100) + '...' : err;
     }
 
     document.getElementById('urls').addEventListener('keydown', e => {
@@ -462,18 +504,22 @@
       container.innerHTML = '';
       cardData = [];
 
-      // Check if youtube playlist URL
+      // Mở rộng playlist nếu có
       for (let i = 0; i < urls.length; i++) {
         if (urls[i].includes('list=')) {
-          const res = await fetch('/api/playlist', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: urls[i] }),
-          });
-          const data = await res.json();
-          if (data.urls) {
-            // replace playlist URL with individual video URLs
-            urls.splice(i, 1, ...data.urls);
+          try {
+            const res = await fetch('/api/playlist', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: urls[i] }),
+            });
+            const data = await res.json();
+            if (data.urls && data.urls.length) {
+              urls.splice(i, 1, ...data.urls);
+              i += data.urls.length - 1;
+            }
+          } catch (_) {
+            // Nếu không phải playlist hợp lệ thì giữ nguyên link gốc để fetch bình thường
           }
         }
       }
@@ -529,7 +575,6 @@
         document.getElementById('cards').appendChild(el);
       }
 
-      // Loading skeleton
       if (c.status === 'loading') {
         el.className = 'card';
         el.innerHTML = `
@@ -542,7 +587,6 @@
         return;
       }
 
-      // Error state
       if (c.status === 'info-error') {
         el.className = 'card card-error';
         el.innerHTML = `
@@ -560,7 +604,6 @@
         return;
       }
 
-      // Ready / downloading / done / error states
       el.className = 'card';
       const isAudio = currentFormat === 'audio';
 
@@ -581,13 +624,37 @@
       }
 
       let actionHtml = '';
+      let progressBarHtml = '';
+
       if (c.status === 'ready') {
         actionHtml = `<button class="card-dl-btn" onclick="dlCard(${idx})">Download</button>${qualityChips}`;
       } else if (c.status === 'downloading') {
-        actionHtml = `<span class="card-status downloading"><span class="spin"></span> Downloading...</span>`;
+        const pct = typeof c.progress === 'number' ? Math.max(0, Math.min(100, c.progress)) : 0;
+        let label = 'Preparing...';
+        if (c.stage === 'merging') {
+          label = 'Merging audio & video (ffmpeg)...';
+        } else if (pct > 0) {
+          const parts = [`${pct.toFixed(1)}%`];
+          if (c.size) parts.push(`of ${c.size}`);
+          if (c.speed) parts.push(`at ${c.speed}`);
+          if (c.eta) parts.push(`ETA ${c.eta}`);
+          label = parts.join(' ');
+        }
+        actionHtml = `<span class="card-status downloading"><span class="spin"></span> ${esc(label)}</span>`;
+        progressBarHtml = `
+          <div class="progress-wrap">
+            <div class="progress-track">
+              <div class="progress-fill" style="width:${pct}%"></div>
+            </div>
+          </div>
+        `;
       } else if (c.status === 'done') {
-        actionHtml = `<button class="card-dl-btn done" onclick="saveCard(${idx})">Save</button>
-          <span class="card-status done">${esc(c.filename || '')}</span>`;
+        const sizeBadge = c.fileSize ? ` (${fmtBytes(c.fileSize)})` : '';
+        actionHtml = `
+          <button class="card-dl-btn done" onclick="saveCard(${idx})">Save</button>
+          <button class="card-dl-btn ghost" title="Xóa file tạm trên server" onclick="cleanupCard(${idx})">Clear</button>
+          <span class="card-status done">${esc((c.filename || '') + sizeBadge)}</span>
+        `;
       } else if (c.status === 'error') {
         actionHtml = `<button class="card-dl-btn" onclick="dlCard(${idx})">Retry</button>
           <span class="card-status error">${esc(friendlyError(c.error || 'Download failed'))}</span>`;
@@ -599,6 +666,7 @@
           <div class="card-title">${esc(c.title || 'Untitled')}</div>
           <div class="card-meta">${esc(c.uploader)}${c.duration ? ' · ' + fmtDur(c.duration) : ''}</div>
           <div class="card-actions">${actionHtml}</div>
+          ${progressBarHtml}
         </div>
       `;
     }
@@ -619,64 +687,106 @@
       renderCard(idx);
     }
 
-    async function dlCard(idx) {
-      const c = cardData[idx];
-      c.status = 'downloading';
-      c.error = null;
-      renderCard(idx);
-
-      try {
-        const res = await fetch('/api/download', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            url: c.url,
-            format: currentFormat,
-            format_id: c.selectedFormatId,
-            title: c.title || '',
-          }),
-        });
-        const data = await res.json();
-        if (data.error) {
-          c.status = 'error';
-          c.error = data.error;
-          renderCard(idx);
-          return;
-        }
-        c.jobId = data.job_id;
-        pollCard(idx);
-      } catch (err) {
-        c.status = 'error';
-        c.error = err.message;
+    function dlCard(idx) {
+      return new Promise(async (resolve) => {
+        const c = cardData[idx];
+        c.status = 'downloading';
+        c.stage = 'starting';
+        c.progress = 0;
+        c.size = '';
+        c.speed = '';
+        c.eta = '';
+        c.error = null;
         renderCard(idx);
-      }
+
+        try {
+          const res = await fetch('/api/download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: c.url,
+              format: currentFormat,
+              format_id: c.selectedFormatId,
+              title: c.title || '',
+            }),
+          });
+          const data = await res.json();
+          if (data.error) {
+            c.status = 'error';
+            c.error = data.error;
+            renderCard(idx);
+            resolve(false);
+            return;
+          }
+          c.jobId = data.job_id;
+          pollCard(idx, resolve);
+        } catch (err) {
+          c.status = 'error';
+          c.error = err.message;
+          renderCard(idx);
+          resolve(false);
+        }
+      });
     }
 
-    function pollCard(idx) {
+    function pollCard(idx, onFinish) {
       const c = cardData[idx];
+      let failCount = 0;
+      const MAX_RETRIES = 30; // Chịu được ~45 giây rớt mạng tạm thời khi tải file chục GB
+
       const iv = setInterval(async () => {
         try {
-          const res = await fetch(`/api/status/${c.jobId}`);
+          const res = await fetch(`/api/status/${c.jobId}`, { cache: 'no-store' });
+          if (!res.ok) {
+            if (res.status === 404) {
+              clearInterval(iv);
+              c.status = 'error';
+              c.error = 'Job expired or server restarted';
+              renderCard(idx);
+              if (onFinish) onFinish(false);
+              return;
+            }
+            throw new Error(`HTTP ${res.status}`);
+          }
+
+          failCount = 0;
           const data = await res.json();
+
           if (data.status === 'done') {
             clearInterval(iv);
             c.status = 'done';
+            c.stage = 'done';
+            c.progress = 100;
             c.filename = data.filename;
+            c.fileSize = data.file_size;
             renderCard(idx);
             saveCard(idx);
+            if (onFinish) onFinish(true);
           } else if (data.status === 'error') {
             clearInterval(iv);
             c.status = 'error';
             c.error = data.error;
             renderCard(idx);
+            if (onFinish) onFinish(false);
+          } else {
+            c.stage = data.stage || 'downloading';
+            c.progress = data.progress || 0;
+            c.size = data.size || '';
+            c.speed = data.speed || '';
+            c.eta = data.eta || '';
+            renderCard(idx);
           }
         } catch {
-          clearInterval(iv);
-          c.status = 'error';
-          c.error = 'Lost connection to server';
-          renderCard(idx);
+          failCount++;
+          if (failCount >= MAX_RETRIES) {
+            clearInterval(iv);
+            c.status = 'error';
+            c.error = 'Lost connection to server';
+            renderCard(idx);
+            if (onFinish) onFinish(false);
+          }
         }
-      }, 1000);
+      }, 1500);
     }
 
     function saveCard(idx) {
@@ -685,7 +795,21 @@
       const a = document.createElement('a');
       a.href = `/api/file/${c.jobId}`;
       a.download = c.filename || '';
+      document.body.appendChild(a);
       a.click();
+      a.remove();
+    }
+
+    async function cleanupCard(idx) {
+      const c = cardData[idx];
+      if (!c.jobId) return;
+      try {
+        await fetch(`/api/cleanup/${c.jobId}`, { method: 'POST' });
+      } catch (_) {}
+      c.status = 'ready';
+      c.jobId = null;
+      c.fileSize = null;
+      renderCard(idx);
     }
 
     async function dlAll() {
